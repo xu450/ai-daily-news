@@ -45,7 +45,7 @@ export async function fetchCategoryNews(
   const response = await client.search(
     `Latest English news about ${category}`,
     {
-      searchDepth: "advanced",
+      searchDepth: "basic",
       topic: "news",
       timeRange: "day",
       includeRawContent: false,

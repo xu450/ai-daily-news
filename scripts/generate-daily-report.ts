@@ -1,214 +1,137 @@
 import "dotenv/config";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import OpenAI from "openai";
-import { runDailyNewsPipeline } from "../src/pipelines/daily-news.js";
-import { translateToChineseMarkdown } from "../src/services/translation.service.js";
+import Parser from "rss-parser";
+import { fetchCategoryNews, type TavilyArticle } from "../src/services/tavily.service.js";
+import { generateDailyGlance, type SummaryLlmConfig } from "../src/services/summary.service.js";
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-interface LlmConfig {
-  /** Model identifier, e.g. "gpt-4o-mini", "llama3", "mistral". */
-  model: string;
-  temperature?: number;
-  maxTokens?: number;
-}
-
-interface InterestsConfig {
-  llm?: LlmConfig;
-  maxResultsPerCategory: number;
-  /** Simple list of topic / interest strings to search for via Tavily. */
+interface Interests {
+  llm: SummaryLlmConfig;
   categories: string[];
+  keywords: Record<string, string>;
+  feeds: string[];
+  maxResultsPerCategory: number;
+  tavilyQuery: string;
 }
 
-// ---------------------------------------------------------------------------
-// Paths
-// ---------------------------------------------------------------------------
+const config: Interests = JSON.parse(readFileSync(new URL("../interests.json", import.meta.url), "utf8"));
+const archive = new URL("../src/content/blog/", import.meta.url);
+const today = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Shanghai", dateStyle: "short"}).format(new Date());
+const target = new URL(today + "-daily-report.md", archive);
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROOT = path.resolve(__dirname, "..");
-const CONTENT_DIR = path.join(ROOT, "src", "content", "blog");
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function todaySlug(): string {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
+function text(source: string): string {
+  return source.replace(/[\r\n]+/g, " ").replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]!))
+    .replace(/[\\`*_[\]#|~]/g, "\\$&").trim();
 }
 
-function todayPretty(): string {
-  return new Date().toLocaleDateString("en-US", {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-}
-
-// ---------------------------------------------------------------------------
-// LLM Client
-// ---------------------------------------------------------------------------
-
-/**
- * Build an OpenAI-compatible client.
- *
- * Env-var precedence (highest → lowest):
- *   LLM_API_KEY  →  OPENAI_API_KEY
- *   LLM_BASE_URL →  (default: https://api.openai.com/v1)
- *
- * This means you can point at *any* provider that exposes the
- * OpenAI-compatible `/v1/chat/completions` endpoint:
- *   - OpenAI          (default)
- *   - Ollama          LLM_BASE_URL=http://localhost:11434/v1
- *   - Together AI     LLM_BASE_URL=https://api.together.xyz/v1
- *   - Groq            LLM_BASE_URL=https://api.groq.com/openai/v1
- *   - Anyscale / vLLM / LiteLLM / etc.
- */
-function createLlmClient(): OpenAI {
-  const apiKey = process.env.LLM_API_KEY ?? process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    console.error(
-      "❌ Neither LLM_API_KEY nor OPENAI_API_KEY is set. Exiting."
-    );
-    process.exit(1);
-  }
-
-  const baseURL = process.env.LLM_BASE_URL; // undefined → SDK default
-
-  if (baseURL) {
-    console.log(`🔗 LLM base URL: ${baseURL}`);
-  }
-
-  return new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
-}
-
-// ---------------------------------------------------------------------------
-// Markdown File Writer
-// ---------------------------------------------------------------------------
-
-function writeDailyPost(markdownBody: string, tags: string[] = []): string {
-  const slug = todaySlug();
-  const filename = `${slug}-daily-report.md`;
-  const filepath = path.join(CONTENT_DIR, filename);
-
-  const tagLine = tags.length > 0
-    ? `tags:\n${tags.map((t) => `  - "${t}"`).join("\n")}`
-    : "tags: []";
-
-  const frontmatter = [
-    "---",
-    `title: "AI Daily News — ${todayPretty()}"`,
-    `description: "Your AI-curated daily briefing for ${todayPretty()}."`,
-    `pubDate: "${new Date().toISOString()}"`,
-    tagLine,
-    "---",
-  ].join("\n");
-
-  const content = `${frontmatter}\n\n${markdownBody}\n`;
-
-  fs.mkdirSync(CONTENT_DIR, { recursive: true });
-  fs.writeFileSync(filepath, content, "utf-8");
-  console.log(`✅ Written to ${filepath}`);
-
-  return filepath;
-}
-
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
-
-async function main(): Promise<void> {
-  // Load config
-  const configPath = path.join(ROOT, "interests.json");
-  const config: InterestsConfig = JSON.parse(
-    fs.readFileSync(configPath, "utf-8")
-  );
-
-  const llmConfig: LlmConfig = config.llm ?? { model: "gpt-4o-mini" };
-
-  console.log(`📰 AI Daily News Generator — ${todayPretty()}`);
-  console.log(`   Categories: ${config.categories.length}`);
-  console.log(`   Max results per category: ${config.maxResultsPerCategory}`);
-  console.log(`   LLM model: ${process.env.LLM_MODEL ?? llmConfig.model}\n`);
-
-  // Build LLM client (validates API key)
-  const client = createLlmClient();
-
-  // ── Tavily-powered search & hierarchical summarization ──────────────────
-  console.log("🔎 Running Tavily search pipeline…");
-
-  const { dailySummary, categorizedNews } = await runDailyNewsPipeline(
-    client,
-    llmConfig,
-    config.categories,
-    config.maxResultsPerCategory
-  );
-
-  const totalArticles = Object.values(categorizedNews).reduce(
-    (s, arr) => s + arr.length,
-    0
-  );
-  console.log(`📊 ${totalArticles} articles enriched with TL;DRs.`);
-
-  if (totalArticles === 0) {
-    console.warn("⚠ No articles fetched. Writing an empty report.");
-    writeDailyPost(
-      "No articles were available today. Please check your categories and Tavily API key."
-    );
+function safeLink(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return;
+    url.hash = "";
+    for (const name of [...url.searchParams.keys()]) {
+      if (name.startsWith("utm_")) url.searchParams.delete(name);
+    }
+    return url.href.replace(/[()<>]/g, c => "%" + c.charCodeAt(0).toString(16));
+  } catch {
     return;
   }
+}
 
-  // Build the report with Daily Glance + per-category TL;DRs
-  const parts: string[] = [];
-  parts.push("## 🗞️ Daily Glance\n");
-  parts.push(dailySummary);
-  parts.push("");
+async function fetchRss(url: string): Promise<TavilyArticle[]> {
+  try {
+    const response = await fetch(url, {signal: AbortSignal.timeout(15_000)});
+    if (!response.ok) throw new Error("RSS HTTP error");
+    const feed = await new Parser().parseString(await response.text());
+    return feed.items.flatMap(item => item.title && item.link ? [{
+      title: item.title,
+      url: item.link,
+      content: item.contentSnippet?.slice(0, 280) ?? "",
+      publishedDate: item.isoDate ?? "",
+      score: 1,
+    }] : []);
+  } catch {
+    console.warn("RSS unavailable:", new URL(url).hostname);
+    return [];
+  }
+}
 
-  for (const [cat, articles] of Object.entries(categorizedNews)) {
-    if (articles.length === 0) continue;
-    parts.push(`### ${cat}\n`);
-    for (const a of articles) {
-      parts.push(`**${a.title}**`);
-      parts.push(`> ${a.tldr}`);
-      parts.push(`[Read more →](${a.url})\n`);
+async function main() {
+  if (existsSync(target)) {
+    console.log("Report already exists for", today);
+    return;
+  }
+  const pastReports = readdirSync(archive).filter(name => /^\d{4}-\d{2}-\d{2}-daily-report\.md$/.test(name)).sort().slice(-7);
+  const seenLinks = new Set<string>();
+  for (const name of pastReports) {
+    const content = readFileSync(new URL(name, archive), "utf8");
+    for (const [, url] of content.matchAll(/\]\(<(https?:[^>]+)>\)/g)) seenLinks.add(url);
+  }
+  const seenTitles = new Set<string>();
+  const categorized: Record<string, TavilyArticle[]> = Object.fromEntries(config.categories.map(name => [name, []]));
+  const patterns = config.categories.map(name => new RegExp(config.keywords[name], "i"));
+  function collect(articles: TavilyArticle[]) {
+    for (const article of articles) {
+      const url = safeLink(article.url);
+      const title = article.title.trim().replace(/\s+-\s+[^-]+$/, "").toLowerCase();
+      const published = Date.parse(article.publishedDate);
+      if (!url || !title || seenTitles.has(title) || seenLinks.has(url) ||
+          !Number.isFinite(published) || Date.now() - published > 7 * 86400_000) continue;
+      const match = config.categories.find((name, i) =>
+        categorized[name].length < config.maxResultsPerCategory && patterns[i].test(article.title));
+      if (!match) continue;
+      categorized[match].push({...article, url});
+      seenLinks.add(url);
+      seenTitles.add(title);
     }
   }
 
-  const fullReport = parts.join("\n");
-
-  // ── Translate to Chinese ─────────────────────────────────────────────────
-  console.log("\n🌐 Translating report to Chinese…");
-  let chineseReport = "";
-  try {
-    chineseReport = await translateToChineseMarkdown(client, llmConfig, fullReport);
-  } catch (err) {
-    console.warn(
-      `⚠ Translation failed: ${(err as Error).message}. Writing English-only report.`
-    );
+  const articles = (await Promise.all(config.feeds.map(fetchRss))).flat();
+  collect(articles.sort((a, b) => Date.parse(b.publishedDate) - Date.parse(a.publishedDate)));
+  const count = () => Object.values(categorized).reduce((n, group) => n + group.length, 0);
+  if (count() < 8 && process.env.TAVILY_API_KEY) {
+    try {
+      collect(await fetchCategoryNews(config.tavilyQuery, 6));
+    } catch {
+      console.warn("Tavily unavailable");
+    }
+  }
+  if (count() === 0) {
+    console.log("No qualifying new articles today");
+    return;
   }
 
-  const finalReport = chineseReport
-    ? `${fullReport}\n\n---\n\n## 🇨🇳 中文版 / Chinese Translation\n\n${chineseReport}`
-    : fullReport;
+  const active = Object.entries(categorized).filter(([, group]) => group.length);
+  let summary = "";
+  const {LLM_API_KEY: key, LLM_BASE_URL: baseURL} = process.env;
+  if (key && baseURL === "https://www.micuapi.ai/v1") {
+    try {
+      const notes = Object.fromEntries(active.map(([topic, group]) =>
+        [topic, group.map(article => article.title + (article.content ? " — " + article.content : ""))]));
+      const client = new OpenAI({apiKey: key, baseURL, timeout: 45_000, maxRetries: 0});
+      summary = await generateDailyGlance(client, config.llm, notes);
+    } catch {
+      console.warn("Model summary unavailable");
+    }
+  }
+  const sections = active.map(([topic, group]) =>
+    "### " + topic + "\n\n" + group.map(a =>
+      "- [" + text(a.title) + "](<" + a.url + ">) · " +
+      new Date(a.publishedDate).toISOString().slice(0, 10)).join("\n")).join("\n\n");
 
-  // Collect category tags from the config
-  const tags = config.categories;
-
-  // Write output
-  writeDailyPost(finalReport, tags);
-  console.log("🎉 Done!");
+  const report = (summary ? "## AI 摘要\n\n" + text(summary) + "\n\n" : "") + sections;
+  const frontmatter = [
+    "---", "title: 科研日报 " + today, "description: AI 与公共政策研究动态",
+    "pubDate: " + JSON.stringify(new Date().toISOString()),
+    "tags: " + JSON.stringify(active.map(([name]) => name)), "---", "",
+  ].join("\n");
+  mkdirSync(archive, {recursive: true});
+  writeFileSync(fileURLToPath(target), frontmatter + "\n" + report + "\n");
+  console.log("Archived", count(), "source links for", today);
 }
 
-main().catch((err) => {
-  console.error("Fatal error:", err);
-  process.exit(1);
+main().catch(() => {
+  console.error("Report generation failed");
+  process.exitCode = 1;
 });

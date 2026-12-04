@@ -97,7 +97,7 @@ if (latestPost) {
 		});
 
 		englishPanel.replaceChildren(...englishNodes);
-		chinesePanel.replaceChildren(...chineseNodes);
+		chinesePanel.replaceChildren(...(chineseNodes.length ? chineseNodes : englishNodes.map(node => node.cloneNode(true))));
 		source.hidden = true;
 		source.dataset.partitioned = 'true';
 	}

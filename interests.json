@@ -1,13 +1,35 @@
 {
   "llm": {
-    "model": "gpt-4o-mini",
-    "temperature": 0.4,
-    "maxTokens": 4000
+    "model": "deepseek-v4.1-flash",
+    "temperature": 0.3,
+    "maxTokens": 700
   },
   "maxResultsPerCategory": 5,
   "categories": [
-    "Artificial Intelligence",
-    "Software Engineering",
-    "Science & Space"
-  ]
+    "AI普惠与算力供给",
+    "人工智能政策与治理",
+    "公共管理与数字政府",
+    "城市治理与区域发展",
+    "新能源汽车与产业政策"
+  ],
+  "keywords": {
+    "AI普惠与算力供给": "AI普惠|算力券|模型券|词元券|Token券|高校.{0,12}(算力|Token)|compute (access|credit|voucher)|token divide|AI inclusion|AI access",
+    "人工智能政策与治理": "人工智能|生成式AI|AI (policy|act|governance|regulation|safety)|artificial intelligence|algorithmic accountability",
+    "公共管理与数字政府": "公共政策|公共管理|数字政府|政务|地方财政|public (policy|administration)|digital government|govtech|fiscal reform",
+    "城市治理与区域发展": "城市治理|城市更新|城乡融合|区域发展|urban|regional development|local government",
+    "新能源汽车与产业政策": "新能源汽车|产业政策|充电基础设施|electric vehicle|industrial policy|clean transport"
+  },
+  "feeds": [
+    "https://www.federalregister.gov/documents/search.rss?conditions%5Bterm%5D=artificial%20intelligence",
+    "https://www.nist.gov/news-events/news/rss.xml",
+    "https://www.gao.gov/rss/reports.xml",
+    "https://www.eia.gov/rss/todayinenergy.xml",
+    "https://news.google.com/rss/search?q=%E6%95%B0%E5%AD%97%E6%94%BF%E5%BA%9C+OR+%E6%96%B0%E8%83%BD%E6%BA%90%E6%B1%BD%E8%BD%A6+%E4%BA%A7%E4%B8%9A%E6%94%BF%E7%AD%96+when%3A5d&hl=zh-TW&gl=TW&ceid=TW%3Azh-Hant",
+    "https://www.nist.gov/news-events/news/rss.xml",
+    "https://www.gov.uk/search/news-and-communications.atom?organisations%5B%5D=department-for-science-innovation-and-technology",
+    "https://news.google.com/rss/search?q=site%3Agov.cn+%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD+OR+%E6%96%B0%E8%83%BD%E6%BA%90%E6%B1%BD%E8%BD%A6+when%3A7d&hl=en-US&gl=US&ceid=US%3Aen",
+    "https://news.google.com/rss/search?q=site%3Aedu.cn+%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD+%E9%AB%98%E6%A0%A1+%E7%AE%97%E5%8A%9B+OR+Token+when%3A7d&hl=en-US&gl=US&ceid=US%3Aen",
+    "https://news.google.com/rss/search?q=site%3Aec.europa.eu+artificial+intelligence+OR+electric+vehicle+when%3A7d&hl=en-US&gl=US&ceid=US%3Aen"
+  ],
+  "tavilyQuery": "AI governance digital government public compute government policy research"
 }
